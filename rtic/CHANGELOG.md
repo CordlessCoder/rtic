@@ -23,6 +23,8 @@ Example:
 ### Changed
 
 - Each async software task's executor lives in a `static` rather than in `main`'s stack frame, so its RAM shows up in `.bss`.
+- A task's waker points at that task rather than at its dispatcher's pend function, so a waker identifies which task it came from. `desc_from_waker` recovers it.
+- `AsyncTaskExecutor::poll` takes the task's `ExecDesc`, and the per-task `waker()` is on the descriptor and takes no argument.
 - Removed `AsyncTaskExecutorPtr` and `AsyncTaskExecutor`'s `new_N_args`/`from_ptr_N_args` methods, which existed only to reach an executor through a pointer.
 - Removed `init::Context::executors_size`, which reported a stack allocation that no longer happens.
 - Removed the stack-overflow check `init` ran after allocating executors.

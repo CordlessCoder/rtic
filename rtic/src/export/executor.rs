@@ -3,7 +3,7 @@ use core::{
     cell::UnsafeCell,
     convert::Infallible,
     future::Future,
-    mem::{self, MaybeUninit},
+    mem::MaybeUninit,
     pin::Pin,
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
@@ -16,14 +16,103 @@ unsafe fn waker_clone(p: *const ()) -> RawWaker {
 }
 
 unsafe fn waker_wake(p: *const ()) {
-    // The only thing we need from a waker is the function to call to pend the async
-    // dispatcher.
-    let f: fn() = unsafe { mem::transmute(p) };
-    f();
+    // `p` is the descriptor of the task this waker belongs to, which is what makes a waker
+    // identify its task rather than only its dispatcher.
+    let desc = unsafe { &*p.cast::<ExecDesc>() };
+
+    unsafe { desc.state() }
+        .pending
+        .store(true, Ordering::Release);
+    (desc.pend)();
 }
 
 unsafe fn waker_drop(_: *const ()) {
     // nop
+}
+
+/// Recovers the task an RTIC waker belongs to.
+///
+/// Returns `None` for a waker from anywhere else, so a caller can fall back rather than misread
+/// a foreign pointer as one of ours.
+pub fn desc_from_waker(waker: &Waker) -> Option<&'static ExecDesc> {
+    // Compare vtable addresses, not contents, which is what `==` on the references would do.
+    if !core::ptr::eq(waker.vtable(), &WAKER_VTABLE) {
+        return None;
+    }
+
+    // SAFETY: our wakers are always built from the descriptor of an executor in a `static`.
+    Some(unsafe { &*waker.data().cast::<ExecDesc>() })
+}
+
+/// What a task's waker points at.
+///
+/// Split from [`ExecState`] so that neither `static` costs more than it has to: this one holds a
+/// function pointer and never changes, so it lands in `.rodata`, and leaving it out of the
+/// executor keeps every byte of the executor zero and therefore in `.bss`. Putting the two
+/// together instead pulls the future's uninitialised storage into `.data`, where it becomes an
+/// initialiser image in flash.
+pub struct ExecDesc {
+    state: *const ExecState,
+    /// Pends the dispatcher that polls this executor.
+    pend: fn(),
+}
+
+// SAFETY: `state` points to an `ExecState` in a `static`, whose own fields are atomics.
+unsafe impl Sync for ExecDesc {}
+
+impl ExecDesc {
+    /// Describe the executor whose state is at `state`, dispatched by `pend`.
+    ///
+    /// # Safety
+    ///
+    /// `state` must point to the [`ExecState`] of an [`AsyncTaskExecutor`] in a `static`, and
+    /// `pend` must pend the dispatcher that polls it.
+    pub const unsafe fn new(state: *const ExecState, pend: fn()) -> Self {
+        Self { state, pend }
+    }
+
+    /// # Safety
+    ///
+    /// Sound for any descriptor built as [`ExecDesc::new`] requires.
+    #[inline(always)]
+    unsafe fn state(&self) -> &'static ExecState {
+        unsafe { &*self.state }
+    }
+
+    /// A waker that pends this task.
+    #[inline(always)]
+    pub fn waker(&'static self) -> Waker {
+        let p: *const ExecDesc = self;
+
+        unsafe { Waker::from_raw(RawWaker::new(p.cast(), &WAKER_VTABLE)) }
+    }
+}
+
+/// The mutable part of an executor, which a waker reaches through [`ExecDesc`].
+///
+/// Every field starts zero, so an executor holding one lands in `.bss`.
+#[repr(C)]
+pub struct ExecState {
+    running: AtomicBool,
+    pending: AtomicBool,
+}
+
+impl ExecState {
+    const fn new() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    /// Checks if a waker has pended the executor and simultaneously clears the flag.
+    #[inline(always)]
+    fn check_and_clear_pending(&self) -> bool {
+        // Ordering::Acquire to enforce that update of task is visible to poll
+        self.pending
+            .compare_exchange(true, false, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
 }
 
 //============
@@ -103,6 +192,19 @@ where
     Fut: Future + 'static,
 {
     AsyncTaskExecutor::new()
+}
+
+/// The state of the executor an [`ExecutorHolder`] stores, for [`ExecDesc::new`].
+///
+/// The executor is `repr(C)` with its state first, so this is the holder's own address.
+#[allow(private_bounds)]
+pub const fn holder_state_ptr<const SIZE: usize, const ALIGN: usize>(
+    holder: &'static ExecutorHolder<SIZE, ALIGN>,
+) -> *const ExecState
+where
+    Align<ALIGN>: Alignment,
+{
+    holder.data.get().cast()
 }
 
 /// Storage for one [`AsyncTaskExecutor`], sized and aligned for a future that cannot be named.
@@ -202,11 +304,14 @@ aligns!(
 // AsyncTaskExecutor
 
 /// Executor for an async task.
+///
+/// `repr(C)` with the state first, so an executor's own address is also a valid
+/// `*const ExecState` whatever the future is, which is what [`holder_state_ptr`] relies on.
+#[repr(C)]
 pub struct AsyncTaskExecutor<F: Future + 'static> {
-    // `task` is protected by the `running` flag.
+    state: ExecState,
+    // `task` is protected by the state's `running` flag.
     task: UnsafeCell<MaybeUninit<F>>,
-    running: AtomicBool,
-    pending: AtomicBool,
 }
 
 unsafe impl<F: Future + 'static> Sync for AsyncTaskExecutor<F> {}
@@ -222,38 +327,29 @@ impl<F: Future + 'static> AsyncTaskExecutor<F> {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
+            state: ExecState::new(),
             task: UnsafeCell::new(MaybeUninit::uninit()),
-            running: AtomicBool::new(false),
-            pending: AtomicBool::new(false),
         }
     }
 
     /// Check if there is an active task in the executor.
     #[inline(always)]
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
-    }
-
-    /// Checks if a waker has pended the executor and simultaneously clears the flag.
-    #[inline(always)]
-    fn check_and_clear_pending(&self) -> bool {
-        // Ordering::Acquire to enforce that update of task is visible to poll
-        self.pending
-            .compare_exchange(true, false, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        self.state.running.load(Ordering::Relaxed)
     }
 
     // Used by wakers to indicate that the executor needs to run.
     #[inline(always)]
     pub fn set_pending(&self) {
-        self.pending.store(true, Ordering::Release);
+        self.state.pending.store(true, Ordering::Release);
     }
 
     /// Allocate the executor. To use with `spawn`.
     #[inline(always)]
     pub unsafe fn try_allocate(&self) -> bool {
         // Try to reserve the executor for a future.
-        self.running
+        self.state
+            .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
     }
@@ -268,22 +364,19 @@ impl<F: Future + 'static> AsyncTaskExecutor<F> {
         self.set_pending();
     }
 
+    /// Poll the future in the executor, waking through `desc`.
+    ///
+    /// `desc` must be this executor's own, which is what lets the waker name the task.
     #[inline(always)]
-    pub const fn waker(&self, wake: fn()) -> Waker {
-        unsafe { Waker::from_raw(RawWaker::new(wake as *const (), &WAKER_VTABLE)) }
-    }
-
-    /// Poll the future in the executor.
-    #[inline(always)]
-    pub fn poll(&self, wake: fn()) {
-        if self.is_running() && self.check_and_clear_pending() {
-            let waker = self.waker(wake);
+    pub fn poll(&'static self, desc: &'static ExecDesc) {
+        if self.is_running() && self.state.check_and_clear_pending() {
+            let waker = desc.waker();
             let mut cx = Context::from_waker(&waker);
             let future = unsafe { Pin::new_unchecked(&mut *(self.task.get() as *mut F)) };
 
             match future.poll(&mut cx) {
                 Poll::Ready(_) => {
-                    self.running.store(false, Ordering::Release);
+                    self.state.running.store(false, Ordering::Release);
                 }
                 Poll::Pending => {}
             }

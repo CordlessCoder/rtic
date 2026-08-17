@@ -2,7 +2,7 @@ use crate::syntax::ast::App;
 use crate::{
     analyze::Analysis,
     codegen::{
-        bindings::{async_entry, handler_config, interrupt_entry, interrupt_exit, interrupt_mod},
+        bindings::{async_entry, handler_config, interrupt_entry, interrupt_exit},
         util,
     },
 };
@@ -17,7 +17,9 @@ pub fn codegen(app: &App, analysis: &Analysis) -> TokenStream2 {
 
     // Generate executor definition and priority in global scope
     for (name, task) in app.software_tasks.iter() {
-        items.push(util::executor_decl(name, &task.cfgs));
+        let pend = util::pend_stmt(app, analysis, task.args.priority);
+
+        items.push(util::executor_decl(name, &task.cfgs, &pend));
     }
 
     for (&level, channel) in &analysis.channels {
@@ -29,26 +31,16 @@ pub fn codegen(app: &App, analysis: &Analysis) -> TokenStream2 {
             util::zero_prio_dispatcher_ident()
         };
 
-        let pend_interrupt = if level > 0 {
-            let int_mod = interrupt_mod(app);
-
-            quote!(rtic::export::pend(#int_mod::#dispatcher_name);)
-        } else {
-            // For 0 priority tasks we don't need to pend anything
-            quote!()
-        };
-
         for name in channel.tasks.iter() {
             let task = &app.software_tasks[name];
             let cfgs = &task.cfgs;
             let exec = util::executor_expr(name);
 
+            let desc = util::executor_desc_expr(name);
+
             stmts.push(quote!(
                 #(#cfgs)*
-                #exec.poll(|| {
-                    #exec.set_pending();
-                    #pend_interrupt
-                });
+                #exec.poll(#desc);
             ));
         }
 

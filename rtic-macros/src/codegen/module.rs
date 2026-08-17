@@ -1,5 +1,5 @@
 use crate::syntax::{ast::App, Context};
-use crate::{analyze::Analysis, codegen::bindings::interrupt_mod, codegen::util};
+use crate::{analyze::Analysis, codegen::util};
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -110,19 +110,14 @@ pub fn codegen(ctxt: Context, app: &App, analysis: &Analysis) -> TokenStream2 {
         // Store a copy of the task cfgs
         task_cfgs.clone_from(cfgs);
 
-        let pend_interrupt = if priority > 0 {
-            let int_mod = interrupt_mod(app);
-            let interrupt = &analysis.interrupts.get(&priority).expect("UREACHABLE").0;
-            quote!(rtic::export::pend(#int_mod::#interrupt);)
-        } else {
-            quote!()
-        };
+        let pend_interrupt = util::pend_stmt(app, analysis, priority);
 
         let internal_spawn_ident = util::internal_task_ident(name, "spawn");
         let internal_waker_ident = util::internal_task_ident(name, "waker");
         let (input_args, input_tupled, input_untupled, input_ty) =
             util::regroup_inputs(&spawnee.inputs);
         let exec = util::executor_expr(name);
+        let desc = util::executor_desc_expr(name);
 
         let local_task = app.software_tasks[t].args.local_task;
         let unsafety = if local_task {
@@ -192,13 +187,7 @@ pub fn codegen(ctxt: Context, app: &App, analysis: &Analysis) -> TokenStream2 {
             #[allow(non_snake_case)]
             #[doc(hidden)]
             pub fn #internal_waker_ident() -> ::core::task::Waker {
-                // SAFETY: the executor's storage was declared for this task.
-                unsafe {
-                    #exec.waker(|| {
-                        #exec.set_pending();
-                        #pend_interrupt
-                    })
-                }
+                #desc.waker()
             }
         ));
 

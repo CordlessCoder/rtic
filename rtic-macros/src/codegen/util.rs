@@ -1,3 +1,5 @@
+use crate::analyze::Analysis;
+use crate::codegen::bindings::interrupt_mod;
 use crate::syntax::{ast::App, Context};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -164,14 +166,53 @@ pub fn rt_err_ident() -> Ident {
     )
 }
 
+/// The statement that pends the dispatcher for `priority`.
+///
+/// Empty at priority zero, whose dispatcher is a loop in `main` with no interrupt behind it.
+pub fn pend_stmt(app: &App, analysis: &Analysis, priority: u8) -> TokenStream2 {
+    if priority == 0 {
+        return quote!();
+    }
+
+    let int_mod = interrupt_mod(app);
+    let interrupt = &analysis.interrupts.get(&priority).expect("UNREACHABLE").0;
+
+    quote!(rtic::export::pend(#int_mod::#interrupt);)
+}
+
 /// Declares the `static` holding a task's executor.
 ///
 /// The future's type cannot be written down, so the storage is declared as bytes of the right size
 /// and alignment. [`executor_expr`] is the matching accessor and has to be used with this.
-pub fn executor_decl(name: &Ident, cfgs: &[Attribute]) -> TokenStream2 {
+pub fn executor_decl(name: &Ident, cfgs: &[Attribute], pend: &TokenStream2) -> TokenStream2 {
     let exec_name = internal_task_ident(name, "EXEC");
+    let pend_name = internal_task_ident(name, "PEND");
+    let desc_name = internal_task_ident(name, "DESC");
+
+    // The descriptor stores this as a `fn()`, so it has to be an item rather than the statement
+    // the spawn path uses.
+    let pend_fn = quote!(
+        #(#cfgs)*
+        #[allow(non_snake_case)]
+        fn #pend_name() { #pend }
+    );
+
+    // What the task's wakers point at. Immutable, so it costs `.rodata` rather than `.data`,
+    // and keeping it out of the executor leaves every byte of that zero and so in `.bss`.
+    let desc = quote!(
+        #(#cfgs)*
+        #[allow(non_upper_case_globals)]
+        static #desc_name: rtic::export::executor::ExecDesc = unsafe {
+            rtic::export::executor::ExecDesc::new(
+                rtic::export::executor::holder_state_ptr(&#exec_name),
+                #pend_name,
+            )
+        };
+    );
 
     quote!(
+        #pend_fn
+
         #(#cfgs)*
         #[allow(non_upper_case_globals)]
         static #exec_name: rtic::export::executor::ExecutorHolder<
@@ -180,7 +221,16 @@ pub fn executor_decl(name: &Ident, cfgs: &[Attribute]) -> TokenStream2 {
         > = unsafe {
             ::core::mem::transmute(rtic::export::executor::exec_new::<_, _, _>(#name))
         };
+
+        #desc
     )
+}
+
+/// An expression for `&'static ExecDesc`, the thing a task's wakers point at.
+pub fn executor_desc_expr(name: &Ident) -> TokenStream2 {
+    let desc_name = internal_task_ident(name, "DESC");
+
+    quote!((&#desc_name))
 }
 
 /// An expression for `&'static AsyncTaskExecutor<_>`, to pair with [`executor_decl`].
