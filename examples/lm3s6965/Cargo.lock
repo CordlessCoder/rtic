@@ -464,6 +464,7 @@ dependencies = [
  "cortex-m",
  "critical-section",
  "portable-atomic",
+ "rtic-common",
  "rtic-core",
  "rtic-macros",
 ]

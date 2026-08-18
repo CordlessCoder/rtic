@@ -354,10 +354,8 @@ pub fn cargo_test<'c>(
     let TestOpt { package, loom } = testopts;
     package
         .packages()
-        .map(|p| {
-            let meta = TestMetadata::match_package(p, backend, *loom);
-            (globals, meta, false)
-        })
+        .flat_map(|p| TestMetadata::match_package(p, backend, *loom))
+        .map(|meta| (globals, meta, false))
         .run_and_coalesce()
 }
 

@@ -8,6 +8,7 @@
 #![allow(async_fn_in_trait)]
 
 pub mod half_period_counter;
+#[cfg(not(feature = "integrated-timers"))]
 mod linked_list;
 pub mod monotonic;
 pub mod timer_queue;

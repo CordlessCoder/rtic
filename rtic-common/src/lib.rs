@@ -8,5 +8,6 @@
 extern crate std;
 
 pub mod dropper;
+pub mod timer_item;
 pub mod wait_queue;
 pub mod waker_registration;

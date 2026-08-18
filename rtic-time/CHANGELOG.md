@@ -7,6 +7,10 @@ For each category, *Added*, *Changed*, *Fixed* add new entries at the top!
 
 ## Unreleased
 
+### Added
+
+- `integrated-timers` feature, keeping each task's timer-queue node in storage the executor provides rather than in the awaiting future. `Delay` then holds only its instant and needs no `Drop`, and a node is four words rather than a two-word `Waker` plus a link per await site. Requires an executor that provides the storage, which `rtic` does.
+
 ## v2.0.1 - 2025-06-22
 
 ### Changed

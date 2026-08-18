@@ -29,3 +29,11 @@ fugit = "0.3.7"
 parking_lot = "0.12"
 cassette = "0.3"
 cooked-waker = "5.0.0"
+
+[features]
+default = []
+
+## Keep each task's timer-queue node in storage the executor provides, rather than in the future
+## that is awaiting. Needs an executor that defines `__rtic_timer_item_from_waker`, which `rtic`
+## does; a deadline awaited on any other executor will panic.
+integrated-timers = ["rtic-common/timer-item-size-4-words"]

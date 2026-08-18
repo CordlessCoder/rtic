@@ -26,3 +26,15 @@ critical-section = { version = "1", features = [ "std" ] }
 
 [features]
 default = []
+
+#! ### Integrated timer queue item size
+#! A timer queue implementation selects one of these to ask the executor for enough room for its
+#! own node type. Without one the item is zero-sized, so an executor nobody schedules against
+#! pays nothing for it.
+
+## 4 words
+timer-item-size-4-words = []
+## 6 words
+timer-item-size-6-words = []
+## 8 words
+timer-item-size-8-words = []

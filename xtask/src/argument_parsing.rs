@@ -80,6 +80,8 @@ impl Package {
             Package::RticSync if matches!(backend, Backends::Thumbv6) || !backend.is_arm() => {
                 vec![Some("portable-atomic/critical-section".into())]
             }
+            // The feature selects a different queue implementation, so one build covers only one.
+            Package::RticTime => vec![None, Some("integrated-timers".into())],
             _ => vec![None],
         }
     }
@@ -88,53 +90,37 @@ impl Package {
 pub struct TestMetadata {}
 
 impl TestMetadata {
-    pub fn match_package(package: Package, backend: Backends, loom: bool) -> CargoCommand<'static> {
+    /// The test runs for one package. More than one where a feature selects a different
+    /// implementation, since a single run covers only the one it was built with.
+    pub fn match_package(
+        package: Package,
+        backend: Backends,
+        loom: bool,
+    ) -> Vec<CargoCommand<'static>> {
+        let test = |features: Option<String>, test: Option<String>| CargoCommand::Test {
+            package: Some(package.name()),
+            features,
+            test,
+            deny_warnings: true,
+            loom,
+        };
+
         match package {
-            Package::Rtic => {
-                let features = Some(backend.to_rtic_features().to_string());
-                CargoCommand::Test {
-                    package: Some(package.name()),
-                    features,
-                    test: Some("ui".to_owned()),
-                    deny_warnings: true,
-                    loom,
-                }
-            }
-            Package::RticMacros => CargoCommand::Test {
-                package: Some(package.name()),
-                features: Some(backend.to_rtic_macros_feature().to_owned()),
-                test: None,
-                deny_warnings: true,
-                loom,
-            },
-            Package::RticSync => CargoCommand::Test {
-                package: Some(package.name()),
-                features: None,
-                test: None,
-                deny_warnings: true,
-                loom,
-            },
-            Package::RticCommon => CargoCommand::Test {
-                package: Some(package.name()),
-                features: None,
-                test: None,
-                deny_warnings: true,
-                loom,
-            },
-            Package::RticMonotonics => CargoCommand::Test {
-                package: Some(package.name()),
-                features: None,
-                test: None,
-                deny_warnings: true,
-                loom,
-            },
-            Package::RticTime => CargoCommand::Test {
-                package: Some(package.name()),
-                features: Some("critical-section/std".into()),
-                test: None,
-                deny_warnings: true,
-                loom,
-            },
+            Package::Rtic => vec![test(
+                Some(backend.to_rtic_features().to_string()),
+                Some("ui".to_owned()),
+            )],
+            Package::RticMacros => vec![test(
+                Some(backend.to_rtic_macros_feature().to_owned()),
+                None,
+            )],
+            Package::RticSync => vec![test(None, None)],
+            Package::RticCommon => vec![test(None, None)],
+            Package::RticMonotonics => vec![test(None, None)],
+            Package::RticTime => vec![
+                test(Some("critical-section/std".into()), None),
+                test(Some("critical-section/std,integrated-timers".into()), None),
+            ],
         }
     }
 }

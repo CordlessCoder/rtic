@@ -1,6 +1,10 @@
 //! A test that verifies the sub-tick correctness of the [`TimerQueue`]'s `delay` functionality.
 //!
 //! To run this test, you need to activate the `critical-section/std` feature.
+//!
+//! This drives the queue with its own wakers, which is what the default arm accepts. The
+//! integrated arm resolves a waker to the executor's storage, so it has its own test.
+#![cfg(not(feature = "integrated-timers"))]
 
 use std::{
     fmt::Debug,

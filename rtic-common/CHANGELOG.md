@@ -9,6 +9,8 @@ For each category, *Added*, *Changed*, *Fixed* add new entries at the top!
 
 ### Added
 
+- `timer_item`, per-task storage an executor can provide for an integrated timer queue, with `timer-item-size-N-words` features to size it.
+
 ### Changed
 
 - Removed `testing` feature

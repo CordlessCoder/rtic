@@ -31,6 +31,8 @@ features = ["exit"]
 version = "0.6.0"
 
 [features]
+# Keep each task's timer-queue node in the task rather than in the awaiting future.
+integrated-timers = ["rtic-time/integrated-timers"]
 thumbv6-backend = ["rtic/thumbv6-backend", "portable-atomic/critical-section"]
 thumbv7-backend = ["rtic/thumbv7-backend"]
 thumbv8base-backend = ["rtic/thumbv8base-backend"]

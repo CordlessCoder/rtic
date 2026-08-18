@@ -8,6 +8,8 @@ use core::{
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
+use rtic_common::timer_item::{TaskRef, TimerItem};
+
 static WAKER_VTABLE: RawWakerVTable =
     RawWakerVTable::new(waker_clone, waker_wake, waker_wake, waker_drop);
 
@@ -24,6 +26,28 @@ unsafe fn waker_wake(p: *const ()) {
         .pending
         .store(true, Ordering::Release);
     (desc.pend)();
+}
+
+/// Resolves a waker to the timer queue node of the task it wakes, and to the task itself.
+///
+/// `rtic_common::timer_item::TimerItem::from_waker` declares this; defining it here is what lets
+/// a timer queue keep per-task state without either crate depending on the other.
+#[unsafe(no_mangle)]
+unsafe extern "Rust" fn __rtic_timer_item_from_waker(
+    waker: &Waker,
+) -> Option<(&'static TimerItem, TaskRef)> {
+    let desc = desc_from_waker(waker)?;
+
+    // SAFETY: the descriptor is in a `static`, and `__rtic_timer_wake` is what reads it back.
+    let task = unsafe { TaskRef::new(core::ptr::NonNull::from(desc).cast()) };
+
+    Some((&unsafe { desc.state() }.timer, task))
+}
+
+/// Wakes a task named by [`__rtic_timer_item_from_waker`].
+#[unsafe(no_mangle)]
+unsafe extern "Rust" fn __rtic_timer_wake(task: TaskRef) {
+    unsafe { waker_wake(task.as_ptr().as_ptr().cast_const()) }
 }
 
 unsafe fn waker_drop(_: *const ()) {
@@ -95,6 +119,9 @@ impl ExecDesc {
 pub struct ExecState {
     running: AtomicBool,
     pending: AtomicBool,
+    /// Room for one node of an integrated timer queue, so a deadline costs the task rather than
+    /// the future awaiting it. Zero-sized unless a queue asked for room.
+    timer: TimerItem,
 }
 
 impl ExecState {
@@ -102,6 +129,7 @@ impl ExecState {
         Self {
             running: AtomicBool::new(false),
             pending: AtomicBool::new(false),
+            timer: TimerItem::new(),
         }
     }
 

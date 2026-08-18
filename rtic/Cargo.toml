@@ -33,6 +33,7 @@ cortex-m = { version = "0.7.9", optional = true }
 portable-atomic = { version = "1", default-features = false }
 rtic-macros = { path = "../rtic-macros", version = "=2.3.1" }
 rtic-core = "1"
+rtic-common = { version = "1.0.0", path = "../rtic-common" }
 critical-section = "1"
 
 [dev-dependencies]
